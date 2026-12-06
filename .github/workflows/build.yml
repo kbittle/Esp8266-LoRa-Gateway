@@ -8,6 +8,30 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Host-side tests: firmware sources compiled with gcc against stubs/fakes, plus checks
+  # on the web page. No SDK container needed. See docs/test-cases.md.
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: esp-gateway-project/test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
+
+      - name: Unit tests
+        run: make unit
+
+      - name: Web page checks
+        run: make page
+
+      - name: Static analysis (cppcheck)
+        run: make cppcheck
+
   build:
     runs-on: ubuntu-latest
     container:
@@ -31,7 +55,22 @@ jobs:
           git config --global --add safe.directory "*"
 
           # Build using GNU Mak
-          make -j$(nproc) CONFIG_SDK_PYTHON=python3
+          set -o pipefail
+          make -j$(nproc) CONFIG_SDK_PYTHON=python3 2>&1 | tee build.log
+
+      - name: Check for compiler warnings in project code
+        shell: bash
+        run: |
+          # SDK components have warnings of their own; only main/ must stay clean.
+          if grep -E '(^|/)main/[^:]+:[0-9]+:([0-9]+:)? warning:' build.log; then
+            echo "::error::Compiler warnings in main/ (listed above)"
+            exit 1
+          fi
+          echo "No warnings in main/"
+
+      - name: Check firmware size
+        shell: bash
+        run: python3 test/tools/check_size.py build --max-percent 95
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4

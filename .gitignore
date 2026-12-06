@@ -1,2 +1,4 @@
 # Ignore build outputs
 esp-gateway-project/build
+# Host test build output
+esp-gateway-project/test/build/

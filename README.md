@@ -43,6 +43,7 @@ The PCB bridges the **ESP8266**, an **Ai-Thinker Ra-01H LoRa Module** (SX127X), 
 
 * **💻 [SW Dev Environment Setup](docs/build-instructions.md)** — Build instructions
 * **⚡ [FW Loading Instructions](docs/flash-instructions.md)** — Firmware Loading instructions
+* **🧪 [Software Test Cases](docs/test-cases.md)** — Host-side unit tests and CI checks (`make -C esp-gateway-project/test`)
 
 ## 🌐 Web UI
 

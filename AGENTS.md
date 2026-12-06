@@ -84,8 +84,13 @@ Base topic = `<topic_prefix>/<gateway_id>` (default `lora/gw-xxxxxx`). See the c
 | `log` | pub | WARN/ERROR log lines |
 | `homeassistant/...` | pub, retained | discovery, when enabled |
 
+## Tests
+- `make -C esp-gateway-project/test` — host-side unit tests (gcc, no SDK/hardware) + web page checks; see `docs/test-cases.md`.
+- Firmware sources are compiled unchanged against `test/stubs/` (SDK headers) and `test/mocks/` (NVS, SX1276 register model, clock); static helpers are copied out by `test/tools/extract.py`. Renaming an extracted function breaks the test build — update `test/Makefile`.
+- `KNOWN_BUG(...)` records a confirmed bug without failing; it fails once the bug is fixed so it gets turned into a `CHECK`.
+
 ## CI/CD
-- **build.yml**: Runs on push/PR to main, uses docker container, uploads `.bin` artifacts
+- **build.yml**: Runs on push/PR to main. `test` job: unit tests, page checks, cppcheck. `build` job (docker container): firmware build, fails on compiler warnings in `main/` and on an image over 95% of the app partition; uploads `.bin` artifacts
 - **docker-publish.yml**: Manual trigger to publish build-env image to GHCR
 
 ## WSL USB Flashing
