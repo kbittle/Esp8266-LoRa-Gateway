@@ -62,6 +62,24 @@
 
     /* System Logs */
     .logs { background: #000; color: #00ff00; padding: 10px; font-family: monospace; border-radius: 5px; height: 150px; overflow-y: auto; white-space: pre-wrap; }
+
+    /* Tables, small buttons, helper text */
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+    th, td { text-align: left; padding: 6px; border-bottom: 1px solid #0f3460; }
+    th { color: #00fff5; font-weight: normal; }
+    td.mono { font-family: monospace; word-break: break-all; }
+    .muted { color: #888; font-size: 0.85em; }
+    .row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 0 12px; }
+    .btn-row { display: flex; gap: 10px; }
+    .btn-row button { flex: 1; }
+    button.secondary { background: #0f3460; color: #00fff5; border: 1px solid #00fff5; }
+    button.danger { background: #e74c3c; color: #fff; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    textarea { width: 100%; padding: 8px; margin-top: 5px; border-radius: 5px; border: 1px solid #0f3460; background: #0f3460; color: #fff; font-family: monospace; }
+    .ok { color: #00ff00; } .bad { color: #ff4444; }
+    .estimate { margin-top: 10px; padding: 10px; background: #0f3460; border-radius: 6px; font-size: 14px; }
+    #scan-list div { padding: 6px; border-bottom: 1px solid #0f3460; cursor: pointer; }
+    #scan-list div:hover { background: #0f3460; }
   </style>
   <script>
   function openTab(evt, tabName) {
@@ -89,11 +107,12 @@
     <div class="card status-card">
       <h2>System Status</h2>
       <div class="status-rows">
-        <div class="status-row"><span class="status-label">Uptime</span><span class="status-value">%UPTIME% s</span></div>
-        <div class="status-row"><span class="status-label">Free Heap</span><span class="status-value">%HEAP% KB</span></div>
-        <div class="status-row"><span class="status-label">Wi-Fi</span><span class="status-value">%WIFI_STATUS_BOX%</span></div>
-        <div class="status-row"><span class="status-label">MQTT</span><span class="status-value">%MQTT_STATUS_BOX%</span></div>
-        <div class="status-row"><span class="status-label">Published</span><span class="status-value">%MQTT_PUB%</span></div>
+        <div class="status-row"><span class="status-label">Uptime</span><span class="status-value" id="st-up">%UPTIME% s</span></div>
+        <div class="status-row"><span class="status-label">Free Heap</span><span class="status-value" id="st-heap">%HEAP% KB</span></div>
+        <div class="status-row"><span class="status-label">Wi-Fi</span><span class="status-value" id="st-wifi">%WIFI_STATUS_BOX%</span></div>
+        <div class="status-row"><span class="status-label">MQTT</span><span class="status-value" id="st-mqtt">%MQTT_STATUS_BOX%</span></div>
+        <div class="status-row"><span class="status-label">Published</span><span class="status-value" id="st-pub">%MQTT_PUB%</span></div>
+        <div class="status-row"><span class="status-label">Time (UTC)</span><span class="status-value" id="st-time">-</span></div>
       </div>
     </div>
 
@@ -125,10 +144,12 @@
 
   <!-- Tabbed Section Navigation -->
   <div class="tabs">
-    <button class="tab-btn active" onclick="openTab(event, 'LoraDiag')">LoRa Diagnostics & Packets</button>
+    <button class="tab-btn active" onclick="openTab(event, 'LoraDiag')">Diagnostics &amp; Packets</button>
+    <button class="tab-btn" onclick="openTab(event, 'TestTx')">Test TX</button>
     <button class="tab-btn" onclick="openTab(event, 'LoraConfig')">LoRa Config</button>
     <button class="tab-btn" onclick="openTab(event, 'MqttConfig')">MQTT Config</button>
     <button class="tab-btn" onclick="openTab(event, 'WifiConfig')">Wi-Fi Config</button>
+    <button class="tab-btn" onclick="openTab(event, 'System')">System</button>
   </div>
 
   <!-- Tabbed Content Container Card -->
@@ -137,21 +158,58 @@
     <div id="LoraDiag" class="tab-content active">
       <h2>Radio Stats</h2>
       <div class="grid">
-        <div class="stat-box"><h3>Frequency</h3><p>%FREQ% MHz</p></div>
-        <div class="stat-box"><h3>Tx Power</h3><p>%POWER% dBm</p></div>
-        <div class="stat-box"><h3>Rx / Tx Count</h3><p>%LORA_RX_TX%</p></div>
-        <div class="stat-box"><h3>CRC Errors</h3><p>%LORA_CRC%</p></div>
-        <div class="stat-box"><h3>TX Timeouts</h3><p>%LORA_TIMEOUT%</p></div>
-        <div class="stat-box"><h3>Init Failures</h3><p>%LORA_INIT_FAIL%</p></div>
+        <div class="stat-box"><h3>Frequency</h3><p id="rs-freq">%FREQ% MHz</p></div>
+        <div class="stat-box"><h3>Tx Power</h3><p id="rs-power">%POWER% dBm</p></div>
+        <div class="stat-box"><h3>Rx / Tx Count</h3><p id="rs-rxtx">%LORA_RX_TX%</p></div>
+        <div class="stat-box"><h3>CRC Errors</h3><p id="rs-crc">%LORA_CRC%</p></div>
+        <div class="stat-box"><h3>TX Timeouts</h3><p id="rs-timeout">%LORA_TIMEOUT%</p></div>
+        <div class="stat-box"><h3>Init Failures</h3><p id="rs-init">%LORA_INIT_FAIL%</p></div>
+        <div class="stat-box"><h3>Radio Resets</h3><p id="rs-reset">-</p></div>
+        <div class="stat-box"><h3>Modulation</h3><p id="rs-mod">-</p></div>
       </div>
+
+      <h2 style="margin-top:20px;">Recent Packets</h2>
+      <table>
+        <thead><tr><th>#</th><th>Age</th><th>RSSI</th><th>SNR</th><th>Len</th><th>Payload</th></tr></thead>
+        <tbody id="rx-body"><tr><td colspan="6" class="muted">No packets received since boot.</td></tr></tbody>
+      </table>
+      <label class="muted" style="color:#888;"><input type="checkbox" id="rx-ascii" style="width:auto;"> Show payload as text</label>
+    </div>
+
+    <!-- Test TX Tab -->
+    <div id="TestTx" class="tab-content">
+      <h2>Test Transmission</h2>
+      <label>Payload</label>
+      <textarea id="tx-payload" rows="3">Hello from the web UI</textarea>
+      <div class="row2">
+        <div><label>Encoding</label><select id="tx-enc"><option value="text">Text (UTF-8)</option><option value="hex">Hex</option></select></div>
+        <div><label>Repeat</label><input type="number" id="tx-count" value="1" min="1" max="100"></div>
+        <div><label>Interval (s)</label><input type="number" id="tx-interval" value="5" min="1" max="3600"></div>
+      </div>
+      <p class="muted">Radio overrides apply to these packets only; leave blank to use the saved LoRa settings.</p>
+      <div class="row2">
+        <div><label>Frequency (MHz)</label><input type="number" id="tx-freq" step="any" min="137" max="1020" placeholder="saved"></div>
+        <div><label>Spreading Factor</label><select id="tx-sf"><option value="">saved</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option></select></div>
+        <div><label>Bandwidth</label><select id="tx-bw"><option value="">saved</option><option value="6">62.5 kHz</option><option value="7">125 kHz</option><option value="8">250 kHz</option><option value="9">500 kHz</option></select></div>
+        <div><label>Tx Power (dBm)</label><input type="number" id="tx-power" min="2" max="20" placeholder="saved"></div>
+      </div>
+      <div class="estimate" id="tx-est">-</div>
+      <div class="btn-row">
+        <button class="submit-btn" id="tx-send" onclick="txStart()">Send</button>
+        <button class="submit-btn secondary" id="tx-stop" onclick="txStop()" disabled>Stop</button>
+      </div>
+      <table>
+        <thead><tr><th>Request</th><th>Bytes</th><th>Result</th><th>Airtime</th></tr></thead>
+        <tbody id="tx-results"></tbody>
+      </table>
     </div>
 
     <!-- 2. LoRa Config Tab -->
     <div id="LoraConfig" class="tab-content">
       <h2>LoRa Configuration</h2>
-      <form action="/save_lora" method="POST">
-        <label>Frequency (MHz)</label><input type="number" name="frequency" value="%FREQ%">
-        <label>Tx Power (dBm)</label><input type="number" name="power" value="%POWER%">
+      <form action="/save_lora" method="POST" id="lora-form">
+        <label>Frequency (MHz)</label><input type="number" name="frequency" value="%FREQ%" min="137" max="1020" step="any">
+        <label>Tx Power (dBm)</label><input type="number" name="power" value="%POWER%" min="2" max="20">
         <label>Spreading Factor</label>
         <select name="sf">
           %SF_OPTIONS%
@@ -164,11 +222,15 @@
         <select name="cr">
           %CR_OPTIONS%
         </select>
-        <label>Preamble Length</label><input type="number" name="preamble" value="%PREAMBLE%">
+        <label>Preamble Length</label><input type="number" name="preamble" value="%PREAMBLE%" min="6" max="65535">
         <label>CRC</label>
         <select name="crc">
           %CRC_OPTIONS%
         </select>
+        <div class="estimate">
+          <label style="margin-top:0;">Airtime estimate for a payload of <input type="number" id="at-len" value="20" min="1" max="255" style="width:70px;display:inline-block;margin:0 4px;"> bytes</label>
+          <div id="at-out" style="margin-top:6px;">-</div>
+        </div>
         <button type="submit" class="submit-btn">Save LoRa Settings</button>
       </form>
     </div>
@@ -178,12 +240,18 @@
       <h2>MQTT Configuration</h2>
       <form action="/save_mqtt" method="POST" id="mqtt-form">
         <label>Broker Address</label><input type="text" name="broker" value="%BROKER%">
-        <label>Port</label><input type="number" name="port" value="%PORT%">
+        <label>Port</label><input type="number" name="port" value="%PORT%" min="1" max="65535">
         <label>Client ID</label><input type="text" name="client_id" value="%CLIENT_ID%">
         <label>Gateway ID</label><input type="text" name="gateway_id" value="%GATEWAY_ID%">
         <label>Username</label><input type="text" name="username" value="%USERNAME%">
         <label>Password</label><input type="password" name="password" value="%PASSWORD%">
         <label>Topic Prefix</label><input type="text" name="topic_prefix" value="%TOPIC_PREFIX%">
+        <p style="color:#888;font-size:0.85em;margin:4px 0;">Base topic: <code>%BASE_TOPIC%</code></p>
+        <label>Payload Encoding</label>
+        <select name="payload_format">
+          %PAYLOAD_FORMAT_OPTIONS%
+        </select>
+        <label><input type="checkbox" name="ha_discovery" value="1" %HA_CHECKED%><input type="hidden" name="ha_discovery" value="0"> Home Assistant discovery</label>
         %MQTT_BUTTON%
       </form>
     </div>
@@ -192,18 +260,262 @@
     <div id="WifiConfig" class="tab-content">
       <h2>Wi-Fi Configuration</h2>
       <form action="/save_wifi" method="POST" id="wifi-form">
-        <label>Station SSID</label><input type="text" name="ssid" value="%SSID%">
+        <label>Station SSID</label><input type="text" name="ssid" id="wifi-ssid" value="%SSID%">
+        <button type="button" class="submit-btn secondary" id="scan-btn" onclick="wifiScan()">Scan for networks</button>
+        <div id="scan-list"></div>
         <label>Station Password</label><input type="password" name="password" value="%PASSWORD%">
         %WIFI_BUTTON%
       </form>
+    </div>
+
+    <!-- System Tab -->
+    <div id="System" class="tab-content">
+      <h2>Device</h2>
+      <div class="status-rows">
+        <div class="status-row"><span class="status-label">Firmware</span><span class="status-value" id="sy-fw">-</span></div>
+        <div class="status-row"><span class="status-label">MAC</span><span class="status-value" id="sy-mac">-</span></div>
+        <div class="status-row"><span class="status-label">IP / Wi-Fi RSSI</span><span class="status-value" id="sy-ip">-</span></div>
+        <div class="status-row"><span class="status-label">MQTT base topic</span><span class="status-value" id="sy-base">-</span></div>
+        <div class="status-row"><span class="status-label">Time sync</span><span class="status-value" id="sy-time">-</span></div>
+        <div class="status-row"><span class="status-label">Free heap (now / lowest)</span><span class="status-value" id="sy-heap">-</span></div>
+        <div class="status-row"><span class="status-label">Free stack (LoRa / web)</span><span class="status-value" id="sy-stack">-</span></div>
+      </div>
+      <div class="btn-row">
+        <button class="submit-btn secondary" onclick="reboot()">Reboot</button>
+        <button class="submit-btn danger" onclick="factoryReset()">Factory Reset</button>
+      </div>
+      <p class="muted" id="sy-msg"></p>
     </div>
   </div>
 
   <!-- Logs Section -->
   <div class="card">
     <h3>System Logs</h3>
-    <div class="logs">%LOGS%</div>
+    <div class="logs" id="logs">%LOGS%</div>
   </div>
 </div>
+<script>
+var BW_HZ = [7800, 10400, 15600, 20800, 31250, 41700, 62500, 125000, 250000, 500000];
+var S = null;            // last /api/status
+function $(id) { return document.getElementById(id); }
+function setText(id, t) { var e = $(id); if (e) e.textContent = t; }
+function setState(id, ok, yes, no) { var e = $(id); if (!e) return; e.textContent = ok ? yes : no; e.className = 'status-value ' + (ok ? 'ok' : 'bad'); }
+function fmtUp(s) {
+  var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + 'd ' : '') + (d || h ? h + 'h ' : '') + (d || h || m ? m + 'm ' : '') + (s % 60) + 's';
+}
+function mhz(hz) { return (hz / 1e6).toFixed(6).replace(/\.?0+$/, ''); }
+
+/* Semtech SX127x time-on-air (explicit header); matches lora_airtime_ms() */
+function airtime(len, sf, bwHz, cr, pre, crc) {
+  var ts = Math.pow(2, sf) / bwHz * 1000;
+  var de = ts > 16 ? 1 : 0;
+  var n = 8 * len - 4 * sf + 28 + (crc ? 16 : 0);
+  var sym = 8 + Math.max(Math.ceil(n / (4 * (sf - 2 * de))) * (cr + 4), 0);
+  return (pre + 4.25) * ts + sym * ts;
+}
+function airtimeText(ms) {
+  var perHour = Math.floor(36000 / ms);   // 1% duty cycle = 36 s per hour
+  return ms.toFixed(1) + ' ms on air &middot; max ' + perHour + ' packets/hour at 1% duty cycle';
+}
+
+/* ---- live status ---- */
+function refresh() {
+  fetch('/api/status').then(function (r) { return r.json(); }).then(function (s) {
+    S = s;
+    setText('st-up', fmtUp(s.uptime));
+    setText('st-heap', Math.floor(s.heap / 1024) + ' KB');
+    setState('st-wifi', s.wifi.connected, 'Connected', 'Disconnected');
+    setState('st-mqtt', s.mqtt.connected, 'Connected', 'Disconnected');
+    setText('st-pub', s.stats.mqtt_pub);
+    setText('st-time', s.time ? s.time.replace('T', ' ').slice(0, 19) : 'not synced');
+    setText('rs-freq', mhz(s.radio.freq_hz) + ' MHz');
+    setText('rs-power', s.radio.power + ' dBm');
+    setText('rs-rxtx', s.stats.rx + ' / ' + s.stats.tx);
+    setText('rs-crc', s.stats.crc_err);
+    setText('rs-timeout', s.stats.tx_timeout);
+    setText('rs-init', s.stats.init_fail);
+    setText('rs-reset', s.stats.radio_reset);
+    setText('rs-mod', 'SF' + s.radio.sf + ' / ' + (BW_HZ[s.radio.bw] / 1000) + ' kHz');
+    setText('sy-fw', s.fw);
+    setText('sy-mac', s.mac);
+    setText('sy-ip', s.wifi.connected ? s.wifi.ip + ' / ' + s.wifi.rssi + ' dBm' : 'not connected');
+    setText('sy-base', s.mqtt.base);
+    setText('sy-time', s.time ? 'synced' : 'not synced (NTP unreachable?)');
+    setText('sy-heap', s.heap + ' / ' + s.heap_min + ' bytes');
+    setText('sy-stack', s.stack_free.lora + ' / ' + s.stack_free.httpd + ' bytes');
+    renderRx();
+    txEstimate();
+  }).catch(function () { setState('st-wifi', false, '', 'Gateway unreachable'); });
+  fetch('/api/logs').then(function (r) { return r.text(); }).then(function (t) {
+    var l = $('logs'), atEnd = l.scrollTop + l.clientHeight >= l.scrollHeight - 5;
+    l.textContent = t;
+    if (atEnd) l.scrollTop = l.scrollHeight;
+  }).catch(function () {});
+}
+function hexToText(h) {
+  var out = '';
+  for (var i = 0; i < h.length; i += 2) {
+    var c = parseInt(h.substr(i, 2), 16);
+    out += (c >= 32 && c < 127) ? String.fromCharCode(c) : '.';
+  }
+  return out;
+}
+function renderRx() {
+  if (!S || !S.rx.length) return;
+  var body = $('rx-body'), ascii = $('rx-ascii').checked;
+  body.innerHTML = '';
+  S.rx.forEach(function (p) {
+    var tr = document.createElement('tr');
+    var payload = ascii ? hexToText(p.hex) : p.hex.replace(/(..)/g, '$1 ');
+    if (p.len * 2 > p.hex.length) payload += ' \u2026';
+    [p.seq, fmtUp(S.uptime - p.uptime) + ' ago', p.rssi + ' dBm', p.snr + ' dB', p.len, payload].forEach(function (v, i) {
+      var td = document.createElement('td');
+      td.textContent = v;           // textContent: radio payloads are untrusted
+      if (i === 5) td.className = 'mono';
+      tr.appendChild(td);
+    });
+    body.appendChild(tr);
+  });
+}
+
+/* ---- airtime estimate on the LoRa Config tab ---- */
+function loraEstimate() {
+  var f = $('lora-form');
+  var ms = airtime(+$('at-len').value || 1, +f.sf.value, BW_HZ[+f.bw.value], +f.cr.value, +f.preamble.value || 8, f.crc.value === '1');
+  $('at-out').innerHTML = airtimeText(ms);
+}
+
+/* ---- test TX ---- */
+var tx = { running: false, left: 0, timer: null };
+function txBytes() {
+  var v = $('tx-payload').value;
+  if ($('tx-enc').value === 'hex') {
+    var h = v.replace(/\s+/g, '');
+    if (!/^([0-9a-fA-F]{2})*$/.test(h)) return null;
+    return h.toUpperCase();
+  }
+  var b = new TextEncoder().encode(v), h2 = '';
+  for (var i = 0; i < b.length; i++) h2 += (b[i] < 16 ? '0' : '') + b[i].toString(16);
+  return h2.toUpperCase();
+}
+function txRadio() {
+  var r = S ? S.radio : { sf: 7, bw: 7, cr: 1, preamble: 8, crc: true };
+  return { sf: +($('tx-sf').value || r.sf), bw: +($('tx-bw').value || r.bw), cr: r.cr, pre: r.preamble, crc: r.crc };
+}
+function txEstimate() {
+  var h = txBytes(), e = $('tx-est');
+  if (h === null) { e.innerHTML = '<span class="bad">Hex payload must be pairs of 0-9 / A-F</span>'; return; }
+  var n = h.length / 2;
+  if (n === 0 || n > 255) { e.innerHTML = '<span class="bad">Payload must be 1-255 bytes (now ' + n + ')</span>'; return; }
+  var r = txRadio();
+  e.innerHTML = n + ' bytes &middot; ' + airtimeText(airtime(n, r.sf, BW_HZ[r.bw], r.cr, r.pre, r.crc));
+}
+function txRow(id, bytes) {
+  var tr = document.createElement('tr');
+  [id, bytes, 'queued', ''].forEach(function (v) { var td = document.createElement('td'); td.textContent = v; tr.appendChild(td); });
+  var body = $('tx-results');
+  body.insertBefore(tr, body.firstChild);
+  while (body.children.length > 10) body.removeChild(body.lastChild);
+  return tr;
+}
+function txDone(tr, ok, text, airtimeMs) {
+  tr.children[2].textContent = text;
+  tr.children[2].className = ok ? 'ok' : 'bad';
+  if (airtimeMs !== undefined) tr.children[3].textContent = airtimeMs + ' ms';
+}
+function txOnce() {
+  var h = txBytes();
+  if (h === null || h.length === 0 || h.length > 510) { txEstimate(); txStop(); return; }
+  var body = 'payload=' + h;
+  [['freq', 'tx-freq'], ['sf', 'tx-sf'], ['bw', 'tx-bw'], ['power', 'tx-power']].forEach(function (p) {
+    var v = $(p[1]).value; if (v !== '') body += '&' + p[0] + '=' + encodeURIComponent(v);
+  });
+  var tr = txRow('...', h.length / 2);
+  fetch('/api/tx', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body })
+    .then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t); }); })
+    .then(function (j) {
+      tr.children[0].textContent = j.id;
+      var deadline = Date.now() + j.airtime_ms * 2 + 5000;
+      (function poll() {
+        fetch('/api/status').then(function (r) { return r.json(); }).then(function (s) {
+          if (s.last_tx && s.last_tx.id === j.id) {
+            txDone(tr, s.last_tx.ok, s.last_tx.ok ? 'sent' : 'TX timeout', s.last_tx.airtime_ms);
+            txNext();
+          } else if (Date.now() > deadline) {
+            txDone(tr, false, 'no result'); txNext();
+          } else setTimeout(poll, 300);
+        }).catch(function () { setTimeout(poll, 1000); });
+      })();
+    })
+    .catch(function (e) { txDone(tr, false, e.message); txStop(); });
+}
+function txNext() {
+  if (!tx.running) return;
+  if (--tx.left <= 0) { txStop(); return; }
+  tx.timer = setTimeout(txOnce, Math.max(1, +$('tx-interval').value || 1) * 1000);
+}
+function txStart() {
+  tx.running = true;
+  tx.left = Math.min(100, Math.max(1, +$('tx-count').value || 1));
+  $('tx-send').disabled = true; $('tx-stop').disabled = false;
+  txOnce();
+}
+function txStop() {
+  tx.running = false; clearTimeout(tx.timer);
+  $('tx-send').disabled = false; $('tx-stop').disabled = true;
+}
+
+/* ---- Wi-Fi scan ---- */
+function wifiScan() {
+  var b = $('scan-btn'), list = $('scan-list');
+  b.disabled = true; b.textContent = 'Scanning...';
+  fetch('/api/scan').then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t); }); })
+    .then(function (aps) {
+      var seen = {};
+      list.innerHTML = '';
+      aps.sort(function (a, c) { return c.rssi - a.rssi; }).forEach(function (ap) {
+        if (seen[ap.ssid]) return;
+        seen[ap.ssid] = 1;
+        var d = document.createElement('div');
+        d.textContent = (ap.secure ? '\uD83D\uDD12 ' : '') + ap.ssid + '  (' + ap.rssi + ' dBm, ch ' + ap.ch + ')';
+        d.onclick = function () { $('wifi-ssid').value = ap.ssid; list.innerHTML = ''; };
+        list.appendChild(d);
+      });
+      if (!list.children.length) list.textContent = 'No networks found.';
+    })
+    .catch(function (e) { list.textContent = 'Scan failed: ' + e.message; })
+    .then(function () { b.disabled = false; b.textContent = 'Scan for networks'; });
+}
+
+/* ---- system ---- */
+function waitForReboot(msg) {
+  setText('sy-msg', msg);
+  setTimeout(function () { location.reload(); }, 12000);
+}
+function reboot() {
+  if (!confirm('Reboot the gateway?')) return;
+  fetch('/api/reboot', { method: 'POST' }).catch(function () {});
+  waitForReboot('Rebooting... the page reloads in a few seconds.');
+}
+function factoryReset() {
+  if (!confirm('Erase ALL settings (Wi-Fi, MQTT, LoRa, LED) and reboot?')) return;
+  if (!confirm('Really? The gateway will leave your Wi-Fi and must be set up again via the ESP8266-Gateway-Config network.')) return;
+  fetch('/api/factory_reset', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'confirm=1' })
+    .then(function (r) { setText('sy-msg', r.ok ? 'Settings erased; restarting with defaults. Reconnect via the ESP8266-Gateway-Config Wi-Fi.' : 'Factory reset failed.'); })
+    .catch(function () {});
+}
+
+['at-len'].concat(['sf', 'bw', 'cr', 'preamble', 'crc']).forEach(function (n) {
+  var e = $(n) || $('lora-form')[n]; e.addEventListener('input', loraEstimate); e.addEventListener('change', loraEstimate);
+});
+['tx-payload', 'tx-enc', 'tx-sf', 'tx-bw'].forEach(function (id) { $(id).addEventListener('input', txEstimate); $(id).addEventListener('change', txEstimate); });
+$('rx-ascii').addEventListener('change', renderRx);
+loraEstimate();
+txEstimate();
+$('logs').scrollTop = $('logs').scrollHeight;
+refresh();
+setInterval(refresh, 5000);
+</script>
 </body>
 </html>
