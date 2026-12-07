@@ -33,9 +33,54 @@ static const char *TAG = "webserver";
 // disconnect event handler until new credentials are saved.
 static volatile bool s_sta_user_disconnected = false;
 
+/* -------------------------------------------------------------------------- */
+/*          Setup access point: on for SETUP_AP_WINDOW_MS after boot          */
+/* -------------------------------------------------------------------------- */
+// The setup AP (ESP8266-Gateway-Config) runs from boot. Once the window has passed it is
+// turned off as soon as the station has an IP and no client is on the AP; if the station
+// is not connected it stays on. Power-cycling opens a new window.
+#define SETUP_AP_WINDOW_MS (5 * 60 * 1000)
+
+// Posted by the window timer so every decision runs on the event loop task, in order
+// with the Wi-Fi events.
+static esp_event_base_t const SETUP_AP_EVENT = "SETUP_AP_EVENT";
+
+// Written only on the event loop task; read by /api/status.
+static volatile bool s_ap_on = true;
+static volatile bool s_ap_window_over = false;
+static volatile bool s_sta_has_ip = false;
+static volatile int s_ap_clients = 0;
+
+static bool setup_ap_should_stop(bool ap_on, bool window_over, bool sta_has_ip, int ap_clients) {
+    return ap_on && window_over && sta_has_ip && ap_clients <= 0;
+}
+
+static void setup_ap_check(void) {
+    if (!setup_ap_should_stop(s_ap_on, s_ap_window_over, s_sta_has_ip, s_ap_clients)) return;
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err == ESP_OK) {
+        s_ap_on = false;
+        s_ap_clients = 0;
+        LOGI(TAG, "Setup access point turned off (power-cycle to turn it back on)");
+    } else {
+        LOGW(TAG, "Could not turn off the setup access point: %s", esp_err_to_name(err));
+    }
+}
+
+static void setup_ap_timer_cb(void *arg) {
+    (void)arg;
+    esp_event_post(SETUP_AP_EVENT, 0, NULL, 0, 0);
+}
+
 /* WiFi Event Handler */
 static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
-    if (event_base == WIFI_EVENT) {
+    if (event_base == SETUP_AP_EVENT) {
+        s_ap_window_over = true;
+        if (s_ap_on && !s_sta_has_ip) {
+            LOGI(TAG, "Setup window over; access point stays on until the station connects");
+        }
+        setup_ap_check();
+    } else if (event_base == WIFI_EVENT) {
         switch (event_id) {
             case WIFI_EVENT_STA_START: {
                 wifi_config_state_t cfg;
@@ -58,6 +103,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
                 // Status only: this event repeats every retry while the AP is unreachable,
                 // so it must not write the credentials to flash.
                 config_set_wifi_status(false, NULL);
+                s_sta_has_ip = false;
 
                 wifi_config_state_t cfg;
                 config_get_wifi(&cfg);
@@ -72,11 +118,14 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
             case WIFI_EVENT_AP_STACONNECTED: {
                 wifi_event_ap_staconnected_t *event = (wifi_event_ap_staconnected_t *)event_data;
                 LOGI(TAG, "Station connected to SoftAP, AID: %d", event->aid);
+                s_ap_clients++;
                 break;
             }
             case WIFI_EVENT_AP_STADISCONNECTED: {
                 wifi_event_ap_stadisconnected_t *event = (wifi_event_ap_stadisconnected_t *)event_data;
                 LOGI(TAG, "Station disconnected from SoftAP, AID: %d", event->aid);
+                if (s_ap_clients > 0) s_ap_clients--;
+                setup_ap_check();
                 break;
             }
             default:
@@ -92,6 +141,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
             char gw[16];
             snprintf(gw, sizeof(gw), IPSTR, IP2STR(&event->ip_info.gw));
             time_sync_start(gw);
+            s_sta_has_ip = true;
+            setup_ap_check();
         }
     }
 }
@@ -868,6 +919,7 @@ static esp_err_t api_status_handler(httpd_req_t *req) {
     wifi_ap_record_t ap;
     if (wifi.sta_connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) jw_int(&w, "rssi", ap.rssi);
     else jw_null(&w, "rssi");
+    jw_bool(&w, "setup_ap", s_ap_on);
     jw_obj_end(&w);
 
     char base[96];
@@ -1133,6 +1185,7 @@ void wifi_init_apsta(void) {
 
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(SETUP_AP_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
 
     wifi_config_t ap_config;
     memset(&ap_config, 0, sizeof(wifi_config_t));
@@ -1157,7 +1210,15 @@ void wifi_init_apsta(void) {
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_config));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    LOGI(TAG, "Wi-Fi APSTA initialized. AP SSID: %s", ap_config.ap.ssid);
+    static esp_timer_handle_t s_setup_ap_timer;
+    const esp_timer_create_args_t timer_args = { .callback = setup_ap_timer_cb, .name = "setup_ap" };
+    if (esp_timer_create(&timer_args, &s_setup_ap_timer) != ESP_OK ||
+        esp_timer_start_once(s_setup_ap_timer, (uint64_t)SETUP_AP_WINDOW_MS * 1000ULL) != ESP_OK) {
+        LOGW(TAG, "Setup access point timer failed; the access point stays on");
+    }
+
+    LOGI(TAG, "Wi-Fi APSTA initialized. AP SSID: %s (on for at least %d min)",
+         ap_config.ap.ssid, SETUP_AP_WINDOW_MS / 60000);
     if (sta_cfg.sta_ssid[0] != '\0') {
         LOGI(TAG, "Station will connect to: %s", sta_cfg.sta_ssid);
     }

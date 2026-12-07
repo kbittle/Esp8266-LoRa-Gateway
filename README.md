@@ -47,7 +47,20 @@ The PCB bridges the **ESP8266**, an **Ai-Thinker Ra-01H LoRa Module** (SX127X), 
 
 ## 🌐 Web UI
 
-On first boot the gateway starts an access point named `ESP8266-Gateway-Config`; connect to it and open `http://192.168.4.1` to enter your Wi-Fi network. Once it joins your network, open the gateway's IP address in a browser. The page refreshes itself every 5 s without reloading.
+### First-time setup
+
+1. Power the gateway. It starts a setup access point (Wi-Fi network) named **`ESP8266-Gateway-Config`**.
+2. Join that network from a phone or laptop. The Wi-Fi password is **`12345678`** (WPA2).
+3. Open **`http://192.168.4.1`** in a browser. The web page itself has no login.
+4. On the **Wi-Fi Config** tab, click **Scan for networks**, pick your network, enter its password and save. The gateway connects without a reboot.
+5. Find the gateway's new IP address on the **System** tab (or in your router's client list) and use that from now on.
+6. On the **MQTT Config** tab, enter your broker address, port and (if needed) username/password.
+
+**How long the setup access point stays on:** for the first **5 minutes** after power-up. After that it turns off as soon as the gateway is connected to your network and no phone or laptop is joined to it (if you are mid-setup it waits for you to leave). If the gateway is not connected to your network, the access point stays on until it is. To get it back later (for example after changing routers), power-cycle the gateway and connect within 5 minutes. `/api/status` → `wifi.setup_ap` shows whether it is on.
+
+Every gateway uses the same access point name, so with several powered at once you can't choose which one you join; set them up one at a time, or identify each by the MAC address on its **System** tab. The page refreshes itself every 5 s without reloading.
+
+> ⚠️ The setup password `12345678` is built into the firmware (`webserver.c`) and is the same on every gateway. Anyone in range who knows it can join the access point and change the settings while it is on.
 
 | Tab | What it does |
 |-----|--------------|
@@ -66,7 +79,7 @@ The page is driven by a small JSON API that can also be used from scripts:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/status` | Uptime, time, heap, firmware, MAC, Wi-Fi, MQTT, radio settings, counters, stack headroom, last TX result and the last 8 received packets |
+| GET | `/api/status` | Uptime, time, heap, firmware, MAC, Wi-Fi (including `setup_ap`: whether the setup access point is on), MQTT, radio settings, counters, stack headroom, last TX result and the last 8 received packets |
 | GET | `/api/logs` | Recent log lines (plain text) |
 | POST | `/api/tx` | Form fields: `payload` (hex, spaces allowed, max 255 bytes), optional `freq` (MHz), `sf`, `bw`, `power`. Returns `{"id":"web-1","airtime_ms":31}`; the outcome appears in `/api/status` → `last_tx` once `last_tx.id` matches |
 | GET | `/api/scan` | Nearby Wi-Fi networks: `[{"ssid","rssi","ch","secure"}]` (takes ~3 s) |

@@ -319,6 +319,27 @@ static void test_template_token_beyond_end(void) {
     CHECK(!send_until_token(&req, &cur, end, "%X%"));
 }
 
+/* Setup access point: turned off only after the window, with an IP and no AP clients. */
+static void test_setup_ap_window(void) {
+    CHECK_INT(SETUP_AP_WINDOW_MS, 5 * 60 * 1000);
+}
+
+static void test_setup_ap_should_stop(void) {
+    for (int ap_on = 0; ap_on <= 1; ap_on++)
+        for (int window_over = 0; window_over <= 1; window_over++)
+            for (int has_ip = 0; has_ip <= 1; has_ip++)
+                for (int clients = -1; clients <= 4; clients++) {
+                    bool expect = ap_on && window_over && has_ip && clients <= 0;
+                    CHECK_INT(setup_ap_should_stop(ap_on, window_over, has_ip, clients), expect);
+                }
+    /* The cases that matter, spelled out. */
+    CHECK(!setup_ap_should_stop(true, false, true, 0));   /* still inside the window */
+    CHECK(!setup_ap_should_stop(true, true, false, 0));   /* no network: keep it for setup */
+    CHECK(!setup_ap_should_stop(true, true, true, 1));    /* don't cut off a phone mid-setup */
+    CHECK(!setup_ap_should_stop(false, true, true, 0));   /* already off: no second set_mode */
+    CHECK(setup_ap_should_stop(true, true, true, 0));
+}
+
 int main(void) {
     RUN(test_form_get_basic);
     RUN(test_form_get_whole_key_only);
@@ -341,5 +362,7 @@ int main(void) {
     RUN(test_template_substitution);
     RUN(test_template_missing_token);
     RUN(test_template_token_beyond_end);
+    RUN(test_setup_ap_window);
+    RUN(test_setup_ap_should_stop);
     return TEST_SUMMARY("web helpers");
 }

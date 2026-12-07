@@ -116,6 +116,45 @@ static void handle_tx(const gateway_tx_req_t *req, const lora_config_t *base) {
     mqtt_client_publish_tx_result(req->id, ok, airtime, ok ? NULL : "tx timeout");
 }
 
+/* Log-safe rendering of a received payload: as text in quotes when every byte is
+ * printable ASCII, otherwise as hex. Radio noise and binary payloads must not put raw
+ * bytes into the log (it is embedded in the web page and published on MQTT), and a
+ * zero byte must not cut the line short. Long payloads end in "...". */
+static void format_payload_for_log(const uint8_t *data, size_t len, char *out, size_t out_len) {
+    if (out_len == 0) return;
+    out[0] = '\0';
+    if (out_len < 6) return;  /* room for at least "" or one hex byte plus "..." */
+
+    bool printable = true;
+    for (size_t i = 0; i < len; i++) {
+        if (data[i] < 0x20 || data[i] > 0x7E) { printable = false; break; }
+    }
+
+    size_t pos = 0;
+    if (printable) {
+        size_t room = out_len - 3;          /* two quotes + terminator */
+        bool cut = len > room;
+        size_t n = cut ? room - 3 : len;    /* leave space for "..." */
+        out[pos++] = '"';
+        memcpy(out + pos, data, n);
+        pos += n;
+        out[pos++] = '"';
+        if (cut) { memcpy(out + pos, "...", 3); pos += 3; }
+        out[pos] = '\0';
+    } else {
+        static const char hex[] = "0123456789ABCDEF";
+        size_t max_bytes = (out_len - 1) / 2;
+        bool cut = len > max_bytes;
+        size_t n = cut ? (out_len - 1 - 3) / 2 : len;
+        for (size_t i = 0; i < n; i++) {
+            out[pos++] = hex[data[i] >> 4];
+            out[pos++] = hex[data[i] & 0x0F];
+        }
+        if (cut) { memcpy(out + pos, "...", 3); pos += 3; }
+        out[pos] = '\0';
+    }
+}
+
 void lora_gateway_task(void *pvParameters) {
     s_task = xTaskGetCurrentTaskHandle();
     LOGI(TAG, "Starting LoRa Gateway");
@@ -184,7 +223,9 @@ void lora_gateway_task(void *pvParameters) {
             rx_buf[rx_len] = '\0';
             config_inc_rx();
             seq++;
-            LOGI(TAG, "Payload: %s", (char*)rx_buf);
+            static char payload_log[72];  // static: keeps it off the LoRa task's stack
+            format_payload_for_log(rx_buf, rx_len, payload_log, sizeof(payload_log));
+            LOGI(TAG, "Payload (%u bytes): %s", (unsigned)rx_len, payload_log);
             record_rx(seq, rx_buf, rx_len, &info);
 
             if (mqtt_client_is_connected()) {

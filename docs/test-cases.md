@@ -7,7 +7,7 @@ The firmware has host-side tests that run on any Linux machine and in CI, with n
   - an in-memory NVS that enforces the real limits (15-character keys, read-only handles, typed entries);
   - a register-level model of the SX1276 radio, behind `spi_trans()` and the chip-select/reset GPIOs;
   - a mock clock for `vTaskDelay()`.
-- **`test/tools/extract.py`** — copies a few `static` helpers out of `webserver.c` and `mqtt_manager.c` at build time, so they can be tested without the rest of those files (which need the HTTP server and MQTT client).
+- **`test/tools/extract.py`** — copies a few `static` helpers out of `webserver.c`, `mqtt_manager.c` and `gateway.c` at build time, so they can be tested without the rest of those files (which need the HTTP server and MQTT client).
 
 Every test binary is built with AddressSanitizer and UndefinedBehaviorSanitizer, so out-of-bounds accesses and undefined behaviour fail the run even when the results look right.
 
@@ -145,6 +145,8 @@ The radio is the register-level SX1276 model in `mocks/mock_sx127x.c`. Within on
 | `test_template_substitution` | Escaped and raw placeholder values, empty value removes the placeholder |
 | `test_template_missing_token` | A missing placeholder sends nothing and leaves the cursor unchanged |
 | `test_template_token_beyond_end` | A placeholder past the end of the template is not used |
+| `test_setup_ap_window` | The setup access point window is 5 minutes |
+| `test_setup_ap_should_stop` | The setup access point is turned off only when the window is over, the station has an IP and no client is joined to it, and only once (all 48 combinations) |
 
 ### MQTT helpers — `test_mqtt_helpers.c` (from `main/mqtt_manager.c`)
 
@@ -154,6 +156,18 @@ The radio is the register-level SX1276 model in `mocks/mock_sx127x.c`. Within on
 | `test_hex_decode_capacity` | 255 bytes accepted, 256 rejected |
 | `test_cr_name` | Coding rate names `4/5`–`4/8`, `?` for invalid values |
 | `test_led_mode_name` | `off`, `solid`, `rainbow` |
+
+### Gateway helpers — `test_gateway_helpers.c` (from `main/gateway.c`)
+
+Received payloads are written to the device log, which is embedded in the web page and published on MQTT, so the log line must never contain raw bytes.
+
+| Test | Verifies |
+|------|----------|
+| `test_payload_text` | All-printable payloads are logged as quoted text, including the printable range edges and an empty payload |
+| `test_payload_binary_as_hex` | Anything else is logged as hex: zero bytes don't cut the line short; a single control character, DEL or high byte (e.g. `0x92` from radio noise) switches to hex |
+| `test_payload_truncation` | 255-byte text and binary payloads are cut to the 72-byte buffer with `...`; payloads exactly at the limit are not cut |
+| `test_payload_every_length_and_byte` | Every length 0–255, random bytes and printable text: output always terminated, within the buffer and printable |
+| `test_payload_small_buffers` | Buffers of 0–8 bytes: always terminated, nothing written past the given size |
 
 ### Web page checks — `tools/check_page.py` (`main/index.html`)
 

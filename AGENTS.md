@@ -52,7 +52,7 @@ make clean  # removes entire build directory
 
 ## Architecture Notes
 - **Entry point**: `main.c` → `app_main()` creates 4 FreeRTOS tasks:
-  - `net_init` (priority 5): WiFi AP+STA + HTTP webserver (`webserver.c`)
+  - `net_init` (priority 5): WiFi AP+STA + HTTP webserver (`webserver.c`). The setup AP (`ESP8266-Gateway-Config`, pw `12345678`) is on for `SETUP_AP_WINDOW_MS` (5 min) after boot, then switched off (`WIFI_MODE_STA`) once the station has an IP and no client is on the AP; it stays on while the station is unconnected
   - `led_task` (priority 4): SK9822 LED status patterns
   - `lora_task` (priority 3): `gateway.c` — owns the radio: RX loop, MQTT downlink TX queue, live re-config
   - `mqtt_mgr` (priority 3): `mqtt_manager.c` — client lifecycle, incoming topics, retained state, `stats` every 30 s
