@@ -6,6 +6,7 @@
 #include "logger.h"
 #include "esp8266/pin_mux_register.h"
 #include "esp8266/gpio_register.h"
+#include "esp8266/spi_struct.h"
 #include "configuration.h"
 
 static const char *TAG = "lora_driver";
@@ -28,6 +29,7 @@ static const char *TAG = "lora_driver";
 #define REG_IRQ_FLAGS_MASK         0x11
 #define REG_IRQ_FLAGS              0x12
 #define REG_RX_NB_BYTES            0x13
+#define REG_HOP_CHANNEL            0x1C
 #define REG_PKT_SNR_VALUE          0x19
 #define REG_PKT_RSSI_VALUE         0x1A
 #define REG_MODEM_CONFIG_1         0x1D
@@ -67,6 +69,18 @@ static const char *TAG = "lora_driver";
 // -----------------------------------------------------------------------------
 // Low-level SPI register access
 // -----------------------------------------------------------------------------
+
+// The SDK's spi_trans() only waits for completion when there is a MISO phase: a
+// write-only transfer returns while its bits are still being clocked out. Raising NSS
+// then aborts the write, so every transfer goes through here and waits for the HSPI
+// (SPI1) engine to go idle before the caller touches NSS.
+static esp_err_t lora_spi_trans(spi_trans_t *trans) {
+    esp_err_t err = spi_trans(HSPI_HOST, trans);
+    while (SPI1.cmd.usr) {
+    }
+    return err;
+}
+
 static uint8_t lora_read_reg(uint8_t addr) {
     gpio_set_level(LORA_NSS_GPIO, 0);
 
@@ -79,7 +93,7 @@ static uint8_t lora_read_reg(uint8_t addr) {
     trans.miso = &rx_word;
     trans.bits.mosi = 8;
     trans.bits.miso = 8;
-    spi_trans(HSPI_HOST, &trans);
+    lora_spi_trans(&trans);
 
     gpio_set_level(LORA_NSS_GPIO, 1);
     return ((uint8_t *)&rx_word)[0];
@@ -94,45 +108,99 @@ static void lora_write_reg(uint8_t addr, uint8_t value) {
     spi_trans_t trans = {0};
     trans.mosi = &tx_word;
     trans.bits.mosi = 16;
-    spi_trans(HSPI_HOST, &trans);
+    lora_spi_trans(&trans);
 
     gpio_set_level(LORA_NSS_GPIO, 1);
 }
 
+// The ESP8266 HSPI data buffer is 16 words, so the SDK rejects any single spi_trans()
+// phase longer than 512 bits (64 bytes). FIFO bursts are therefore split into several
+// transactions while NSS is held low; the SX127x auto-increments the FIFO pointer.
+#define SPI_MAX_CHUNK_BYTES 64
+
 static void lora_write_fifo(const uint8_t *data, uint8_t length) {
-    static WORD_ALIGNED_ATTR uint32_t tx_words[64];
+    static WORD_ALIGNED_ATTR uint32_t tx_words[SPI_MAX_CHUNK_BYTES / 4];
     uint8_t *tx = (uint8_t *)tx_words;
-    tx[0] = REG_FIFO | 0x80;
-    memcpy(&tx[1], data, length);
 
     gpio_set_level(LORA_NSS_GPIO, 0);
+
+    // First chunk carries the register address byte.
+    size_t chunk = (length > SPI_MAX_CHUNK_BYTES - 1) ? SPI_MAX_CHUNK_BYTES - 1 : length;
+    tx[0] = REG_FIFO | 0x80;
+    memcpy(&tx[1], data, chunk);
+
     spi_trans_t trans = {0};
     trans.mosi = tx_words;
-    trans.bits.mosi = (length + 1) * 8;
-    spi_trans(HSPI_HOST, &trans);
+    trans.bits.mosi = (chunk + 1) * 8;
+    if (lora_spi_trans(&trans) != ESP_OK) {
+        LOGE(TAG, "SPI FIFO write failed");
+    }
+
+    size_t done = chunk;
+    while (done < length) {
+        chunk = length - done;
+        if (chunk > SPI_MAX_CHUNK_BYTES) chunk = SPI_MAX_CHUNK_BYTES;
+        memcpy(tx, &data[done], chunk);
+
+        spi_trans_t t = {0};
+        t.mosi = tx_words;
+        t.bits.mosi = chunk * 8;
+        if (lora_spi_trans(&t) != ESP_OK) {
+            LOGE(TAG, "SPI FIFO write failed");
+        }
+        done += chunk;
+    }
+
     gpio_set_level(LORA_NSS_GPIO, 1);
 }
 
 static void lora_read_fifo(uint8_t *data, uint8_t length) {
     static WORD_ALIGNED_ATTR uint32_t tx_word = 0;
-    static WORD_ALIGNED_ATTR uint32_t rx_words[64];
+    static WORD_ALIGNED_ATTR uint32_t rx_words[SPI_MAX_CHUNK_BYTES / 4];
     ((uint8_t *)&tx_word)[0] = REG_FIFO & 0x7F;
 
-    gpio_set_level(LORA_NSS_GPIO, 0);
-    spi_trans_t trans = {0};
-    trans.mosi = &tx_word;
-    trans.miso = rx_words;
-    trans.bits.mosi = 8;
-    trans.bits.miso = length * 8;
-    spi_trans(HSPI_HOST, &trans);
-    gpio_set_level(LORA_NSS_GPIO, 1);
+    if (length == 0) return;
 
-    memcpy(data, rx_words, length);
+    gpio_set_level(LORA_NSS_GPIO, 0);
+
+    size_t done = 0;
+    bool first = true;
+    while (done < length) {
+        size_t chunk = length - done;
+        if (chunk > SPI_MAX_CHUNK_BYTES) chunk = SPI_MAX_CHUNK_BYTES;
+
+        spi_trans_t trans = {0};
+        if (first) {
+            // Address byte is only sent once; subsequent chunks just clock data out.
+            trans.mosi = &tx_word;
+            trans.bits.mosi = 8;
+            first = false;
+        }
+        trans.miso = rx_words;
+        trans.bits.miso = chunk * 8;
+        if (lora_spi_trans(&trans) != ESP_OK) {
+            LOGE(TAG, "SPI FIFO read failed");
+        }
+
+        memcpy(&data[done], rx_words, chunk);
+        done += chunk;
+    }
+
+    gpio_set_level(LORA_NSS_GPIO, 1);
 }
 
 static void lora_set_mode(uint8_t mode) {
     lora_write_reg(REG_OP_MODE, LONG_RANGE_MODE | mode);
 }
+
+
+// True while the radio sits in RX continuous mode, so lora_receive_packet() does not
+// need to restart the receiver (which would drop any packet already in flight).
+static bool s_rx_active = false;
+
+static const uint32_t s_bw_hz[] = {
+    7800, 10400, 15600, 20800, 31250, 41700, 62500, 125000, 250000, 500000
+};
 
 // -----------------------------------------------------------------------------
 // Driver Initialization & Configuration
@@ -182,11 +250,21 @@ bool lora_init(const lora_config_t *config) {
         return false;
     }
 
-    // 6. Force SLEEP mode to lock into LoRa Mode
+    // 6. Force SLEEP mode to lock into LoRa Mode (LongRangeMode can only change in sleep)
     lora_write_reg(REG_OP_MODE, MODE_SLEEP);
     vTaskDelay(pdMS_TO_TICKS(10));
     lora_set_mode(MODE_SLEEP);
     vTaskDelay(pdMS_TO_TICKS(10));
+
+    return lora_configure(config);
+}
+
+bool lora_configure(const lora_config_t *config) {
+    if (config == NULL) {
+        return false;
+    }
+
+    s_rx_active = false;
     lora_set_mode(MODE_STDBY);
 
     // 7. Set RF Frequency
@@ -201,13 +279,16 @@ bool lora_init(const lora_config_t *config) {
     if (power < 2)  power = 2; // Clamp minimum power to 2 dBm
 
     if (power > 17) {
+        // +20 dBm mode draws up to ~120 mA: raise OCP to 140 mA (trim 17), otherwise
+        // the default 100 mA limit clips output power.
         lora_write_reg(REG_PA_DAC, 0x87);
         lora_write_reg(REG_PA_CONFIG, PA_BOOST | (uint8_t)(power - 5));
+        lora_write_reg(REG_OCP, 0x20 | 0x11);
     } else {
         lora_write_reg(REG_PA_DAC, 0x84);
         lora_write_reg(REG_PA_CONFIG, PA_BOOST | (uint8_t)(power - 2));
+        lora_write_reg(REG_OCP, 0x20 | 0x0B); // 100 mA
     }
-    lora_write_reg(REG_OCP, 0x20 | 0x0B);
 
     // 9. LNA configuration
     lora_write_reg(REG_LNA, 0x23);
@@ -225,14 +306,16 @@ bool lora_init(const lora_config_t *config) {
     uint8_t mc2 = ((uint8_t)config->sf << 4) | (config->crc_on ? 0x04 : 0x00);
     lora_write_reg(REG_MODEM_CONFIG_2, mc2);
 
-    // 13. Modem Config 3
-    bool ldro = (config->sf == LORA_SF11 || config->sf == LORA_SF12) &&
-                (config->bw == LORA_BW_125_KHZ);
+    // 13. Modem Config 3: AGC auto on, LowDataRateOptimize is mandated whenever the
+    //     symbol duration (2^SF / BW) exceeds 16 ms - not only for SF11/12 @ 125 kHz.
+    uint32_t bw_hz = ((unsigned)config->bw < sizeof(s_bw_hz) / sizeof(s_bw_hz[0]))
+                         ? s_bw_hz[config->bw] : 125000;
+    bool ldro = ((uint32_t)(1UL << config->sf) * 1000UL) > (16UL * bw_hz);
     uint8_t mc3 = 0x04;
     if (ldro) mc3 |= 0x08;
     lora_write_reg(REG_MODEM_CONFIG_3, mc3);
 
-    // 14. Detection optimize / threshold
+    // 14. Detection optimize / threshold (values for SF7-SF12)
     lora_write_reg(REG_DETECTION_OPTIMIZE, 0xC3);
     lora_write_reg(REG_DETECTION_THRESHOLD, 0x0A);
 
@@ -247,8 +330,20 @@ bool lora_init(const lora_config_t *config) {
     // 17. Sync word
     lora_write_reg(REG_SYNC_WORD, 0x34);
 
-    LOGI(TAG, "Ra-01H configured: Freq=%lu Hz, Power=%d dBm, SF=%d, BW=%d, CR=%d",
-             (unsigned long)config->frequency_hz, power, config->sf, config->bw, config->cr);
+    // Read back a few registers: catches writes that did not land (SPI/wiring problems).
+    uint8_t op = lora_read_reg(REG_OP_MODE);
+    uint8_t rb_mc1 = lora_read_reg(REG_MODEM_CONFIG_1);
+    uint8_t rb_mc2 = lora_read_reg(REG_MODEM_CONFIG_2) & 0xFC;   // low bits: SymbTimeout MSB
+    uint8_t rb_sync = lora_read_reg(REG_SYNC_WORD);
+    if (!(op & LONG_RANGE_MODE) || rb_mc1 != mc1 || rb_mc2 != (mc2 & 0xFC) || rb_sync != 0x34) {
+        LOGE(TAG, "Config read-back mismatch: OpMode=0x%02X MC1=0x%02X/0x%02X MC2=0x%02X/0x%02X Sync=0x%02X",
+             op, rb_mc1, mc1, rb_mc2, mc2 & 0xFC, rb_sync);
+        config_inc_init_fail();
+        return false;
+    }
+
+    LOGI(TAG, "Ra-01H configured: Freq=%lu Hz, Power=%d dBm, SF=%d, BW=%d, CR=%d, LDRO=%d",
+             (unsigned long)config->frequency_hz, power, config->sf, config->bw, config->cr, ldro);
 
     return true;
 }
@@ -270,6 +365,7 @@ bool lora_check_connection(void) {
 bool lora_send_packet(const uint8_t *data, uint8_t length, uint32_t timeout_ms) {
     if (data == NULL || length == 0) return false;
 
+    s_rx_active = false;
     lora_set_mode(MODE_STDBY);
 
     lora_write_reg(REG_FIFO_ADDR_PTR, 0x00);
@@ -292,20 +388,92 @@ bool lora_send_packet(const uint8_t *data, uint8_t length, uint32_t timeout_ms) 
         elapsed += 10;
     }
 
-    LOGE(TAG, "TX timeout expired!");
+    // 0x09 here (FSK standby, the reset default) means the radio itself was reset,
+    // typically by a supply brown-out when the PA switched on.
+    LOGE(TAG, "TX timeout expired! RegOpMode=0x%02X RegIrqFlags=0x%02X",
+         lora_read_reg(REG_OP_MODE), lora_read_reg(REG_IRQ_FLAGS));
     config_inc_tx_timeout();
     lora_write_reg(REG_IRQ_FLAGS, IRQ_ALL_MASK);
     lora_set_mode(MODE_STDBY);
     return false;
 }
 
-bool lora_receive_packet(uint8_t *buffer, uint8_t max_length, uint8_t *rx_length, uint32_t timeout_ms) {
-    if (buffer == NULL || rx_length == NULL) return false;
+static void lora_hw_reset(void) {
+    gpio_set_level(LORA_RST_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    gpio_set_level(LORA_RST_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(10));
+}
 
+bool lora_recover(const lora_config_t *config) {
+    s_rx_active = false;
+    lora_hw_reset();
+    if (lora_read_reg(REG_VERSION) != 0x12) {
+        LOGE(TAG, "Radio not responding after reset");
+        return false;
+    }
+    lora_write_reg(REG_OP_MODE, MODE_SLEEP);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    lora_set_mode(MODE_SLEEP);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    return lora_configure(config);
+}
+
+bool lora_radio_ok(uint8_t *op_mode) {
+    uint8_t op = lora_read_reg(REG_OP_MODE);
+    if (op_mode) *op_mode = op;
+    if (!(op & LONG_RANGE_MODE)) {
+        return false;
+    }
+    if (s_rx_active && (op & 0x07) != MODE_RX_CONTINUOUS) {
+        return false;
+    }
+    return true;
+}
+
+static void lora_start_rx(void) {
     lora_set_mode(MODE_STDBY);
     lora_write_reg(REG_FIFO_ADDR_PTR, 0x00);
     lora_write_reg(REG_IRQ_FLAGS, IRQ_ALL_MASK);
     lora_set_mode(MODE_RX_CONTINUOUS);
+    s_rx_active = true;
+}
+
+uint32_t lora_bw_hz(lora_bw_t bw) {
+    return ((unsigned)bw < sizeof(s_bw_hz) / sizeof(s_bw_hz[0])) ? s_bw_hz[bw] : 0;
+}
+
+uint32_t lora_airtime_ms(const lora_config_t *c, uint8_t len) {
+    uint32_t bw = lora_bw_hz(c->bw);
+    if (bw == 0) return 0;
+    int sf = c->sf;
+    // Symbol time in microseconds
+    uint64_t tsym_us = ((uint64_t)1000000 << sf) / bw;
+    bool de = ((uint32_t)(1UL << sf) * 1000UL) > (16UL * bw); // LDRO
+    int ih = c->header_explicit ? 0 : 1;
+    int crc = c->crc_on ? 1 : 0;
+
+    int32_t num = 8 * (int32_t)len - 4 * sf + 28 + 16 * crc - 20 * ih;
+    int32_t den = 4 * (sf - (de ? 2 : 0));
+    int32_t n_payload = 8;
+    if (num > 0) {
+        n_payload += ((num + den - 1) / den) * ((int32_t)c->cr + 4);
+    }
+    // Preamble is (n_preamble + 4.25) symbols
+    uint64_t t_us = (((uint64_t)c->preamble_length * 4 + 17) * tsym_us) / 4 +
+                    (uint64_t)n_payload * tsym_us;
+    return (uint32_t)((t_us + 999) / 1000);
+}
+
+bool lora_receive_packet(uint8_t *buffer, uint8_t max_length, uint8_t *rx_length,
+                         lora_rx_info_t *info, uint32_t timeout_ms) {
+    if (buffer == NULL || rx_length == NULL) return false;
+
+    // Only (re)enter RX when not already receiving. Leaving the modem in RX continuous
+    // between calls means a packet that straddles a poll timeout is still received.
+    if (!s_rx_active) {
+        lora_start_rx();
+    }
 
     uint32_t elapsed = 0;
     while (elapsed <= timeout_ms) {
@@ -315,8 +483,7 @@ bool lora_receive_packet(uint8_t *buffer, uint8_t max_length, uint8_t *rx_length
             if (irq & IRQ_PAYLOAD_CRC_ERROR) {
                 config_inc_crc_err();
                 lora_write_reg(REG_IRQ_FLAGS, IRQ_ALL_MASK);
-                lora_set_mode(MODE_STDBY);
-                return false;
+                return false; // stay in RX continuous
             }
 
             uint8_t bytes_to_read = lora_read_reg(REG_RX_NB_BYTES);
@@ -329,17 +496,32 @@ bool lora_receive_packet(uint8_t *buffer, uint8_t max_length, uint8_t *rx_length
             lora_read_fifo(buffer, bytes_to_read);
             *rx_length = bytes_to_read;
 
+            // Packet SNR is in 0.25 dB steps (signed); packet RSSI uses the HF-port
+            // offset (-157) since the Ra-01H is an 868/915 MHz module (datasheet 5.5.5).
+            int8_t snr_raw = (int8_t)lora_read_reg(REG_PKT_SNR_VALUE);
+            int16_t pkt_rssi = lora_read_reg(REG_PKT_RSSI_VALUE);
+            int16_t rssi;
+            if (snr_raw >= 0) {
+                rssi = -157 + (int16_t)((16 * pkt_rssi) / 15);
+            } else {
+                rssi = -157 + pkt_rssi + (snr_raw / 4);
+            }
+            if (info) {
+                info->rssi_dbm = rssi;
+                info->snr_db = (int8_t)(snr_raw / 4);
+                // RegHopChannel bit 6: CRC presence as announced in the received header
+                info->crc_present = (lora_read_reg(REG_HOP_CHANNEL) & 0x40) != 0;
+            }
+
             lora_write_reg(REG_IRQ_FLAGS, IRQ_ALL_MASK);
-            LOGI(TAG, "Received packet (%d bytes).", bytes_to_read);
-            lora_set_mode(MODE_STDBY);
-            return true;
+            LOGI(TAG, "Received packet (%d bytes, RSSI %d dBm, SNR %d dB).",
+                 bytes_to_read, rssi, snr_raw / 4);
+            return true; // stay in RX continuous
         }
 
         vTaskDelay(pdMS_TO_TICKS(10));
         elapsed += 10;
     }
 
-    lora_write_reg(REG_IRQ_FLAGS, IRQ_ALL_MASK);
-    lora_set_mode(MODE_STDBY);
-    return false;
+    return false; // timeout: keep receiving, nothing in flight is lost
 }

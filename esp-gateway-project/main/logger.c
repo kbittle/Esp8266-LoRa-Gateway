@@ -1,5 +1,6 @@
 #include "logger.h"
 #include "webserver.h"
+#include "mqtt_manager.h"
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -15,7 +16,12 @@ void logger_log(esp_log_level_t level, const char *tag, const char *format, ...)
     // 2. Forward formatted string to webserver log ring buffer
     app_log_add(buf);
 
-    // 3. Forward to ESP standard logger based on log level
+    // 3. Queue warnings/errors for the MQTT log topic (non-blocking)
+    if (level == ESP_LOG_ERROR || level == ESP_LOG_WARN) {
+        mqtt_client_log(level, tag, buf);
+    }
+
+    // 4. Forward to ESP standard logger based on log level
     switch (level) {
         case ESP_LOG_ERROR:
             ESP_LOGE(tag, "%s", buf);

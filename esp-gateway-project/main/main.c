@@ -12,6 +12,7 @@
 #include "mqtt_manager.h"
 #include "logger.h"
 #include "configuration.h"
+#include "gateway.h"
 
 static const char *TAG = "gateway_main";
 
@@ -52,7 +53,10 @@ void led_status_task(void *pvParameters) {
             case LED_MODE_RAINBOW:
             default: {
                 uint8_t r, g, b;
-                hsv_to_rgb(hue, 255, led_cfg.brightness, &r, &g, &b);
+                // Full HSV value: dimming is done by the SK9822's 5-bit global
+                // brightness (0-31). Passing brightness as V as well applied it twice
+                // and on the wrong scale, leaving the rainbow almost black.
+                hsv_to_rgb(hue, 255, 255, &r, &g, &b);
                 sk9822_set_color(r, g, b, led_cfg.brightness);
                 hue = (hue + 5) % 256;
                 break;
@@ -74,61 +78,6 @@ void network_init_task(void *pvParameters) {
     vTaskDelete(NULL);
 }
 
-void lora_gateway_task(void *pvParameters) {
-    LOGI(TAG, "Starting LoRa Gateway");
-
-    lora_config_t lora_cfg;
-    config_get_lora(&lora_cfg);
-
-    if (lora_init(&lora_cfg) && lora_check_connection()) {
-        LOGI(TAG, "LoRa Gateway initialization complete.");
-    } else {
-        LOGE(TAG, "LoRa Gateway initialization failed.");
-        vTaskDelete(NULL);
-        return;
-    }
-
-    // --- Transmit Packet Example ---
-    const char *msg = "Hello World!";
-    if (lora_send_packet((const uint8_t*)msg, strlen(msg), 10000)) {
-        config_inc_tx();
-    }
-
-    vTaskDelay(pdMS_TO_TICKS(100));
-    
-    LOGI(TAG, "LoRa Gateway RX Mode");
-
-    while (1) {
-        // --- Receive Packet Example ---
-        uint8_t rx_buf[255] = {0};
-        uint8_t rx_len = 0;
-        
-        if (lora_receive_packet(rx_buf, sizeof(rx_buf) - 1, &rx_len, 3000)) {
-            rx_buf[rx_len] = '\0';
-            config_inc_rx();
-            LOGI(TAG, "Payload: %s", (char*)rx_buf);
-
-            // Publish to MQTT if connected
-            if (mqtt_client_is_connected()) {
-                int16_t rssi = 0;
-                int8_t snr = 0;
-                mqtt_client_publish_lora_packet(rx_buf, rx_len, rssi, snr);
-            }
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-}
-
-void mqtt_status_task(void *pvParameters) {
-    while (1) {
-        if (mqtt_client_is_connected()) {
-            mqtt_client_publish_status();
-        }
-        vTaskDelay(pdMS_TO_TICKS(30000)); // Publish status every 30 seconds
-    }
-}
-
 void app_main(void) {
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -137,16 +86,18 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
 
+    app_log_init();
     config_init();
     mqtt_client_init();
+    gateway_init();
 
     LOGI(TAG, "Free heap before network init: %d bytes", (unsigned int)esp_get_free_heap_size());
 
     xTaskCreate(&network_init_task, "net_init", 4096, NULL, 5, NULL);
     xTaskCreate(&led_status_task, "led_task", 1024, NULL, 4, NULL);
-    xTaskCreate(&lora_gateway_task, "lora_task", 3072, NULL, 3, NULL);
-    xTaskCreate(&mqtt_task, "mqtt_task", 4096, NULL, 3, NULL);
-    xTaskCreate(&mqtt_status_task, "mqtt_status", 4096, NULL, 2, NULL);
+    xTaskCreate(&lora_gateway_task, "lora_task", 4096, NULL, 3, NULL);
+    // Named "mqtt_mgr": esp-mqtt's own client task is already called "mqtt_task".
+    xTaskCreate(&mqtt_task, "mqtt_mgr", 5120, NULL, 3, NULL);
 
     LOGI(TAG, "Free heap after tasks created: %d bytes", (unsigned int)esp_get_free_heap_size());
 

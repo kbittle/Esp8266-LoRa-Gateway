@@ -1,0 +1,3 @@
+# index_html_start/_end are the linker symbols bracketing the embedded page (ESP-IDF
+# COMPONENT_EMBED_TXTFILES); comparing them is the documented way to get its length.
+comparePointers:*/main/webserver.c
