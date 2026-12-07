@@ -67,7 +67,7 @@ page:
 
 cppcheck:
 	cppcheck --enable=warning,portability,performance --std=c11 --quiet --error-exitcode=1 \
-	    --suppressions-list=cppcheck-suppressions.txt -I $(MAIN) $(MAIN)
+	    --suppressions-list=cppcheck-suppressions.txt --include=cppcheck-config.h -I $(MAIN) $(MAIN)
 
 clean:
 	rm -rf $(BUILD)

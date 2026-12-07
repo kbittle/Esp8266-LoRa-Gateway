@@ -36,7 +36,7 @@ Each suite prints one line per test (`ok` / `FAIL file:line ...`) and a summary.
 |-----|------|------------|
 | `test` | Unit tests (`make unit`) | Any check fails or a sanitizer reports an error |
 | `test` | Web page checks (`make page`) | See [Web page checks](#web-page-checks-toolscheck_pagepy) |
-| `test` | Static analysis (`make cppcheck`) | cppcheck reports a warning, portability or performance issue in `main/` |
+| `test` | Static analysis (`make cppcheck`) | cppcheck reports a warning, portability or performance issue in `main/`. `test/cppcheck-config.h` hides GCC `asm("symbol")` labels, which cppcheck 2.19+ cannot parse; `test/cppcheck-suppressions.txt` lists the one known false positive |
 | `build` | Check for compiler warnings in project code | The firmware build prints a compiler warning for a file in `main/` (SDK warnings are ignored) |
 | `build` | Check firmware size (`tools/check_size.py`) | The app image exceeds 95 % of the app partition (currently ~73 % of 960 KB) |
 
